@@ -1,0 +1,205 @@
+// Code-change pipeline: triggered by a pull request against `stage`.
+//
+// Gate design (the reason this file was rewritten):
+//
+//   * Every gate is an EXIT CODE, not a string scraped out of log.txt. The
+//     original decided whether to deploy by running `tail -n 1 log.txt` and
+//     matching "CHANGE VALIDATION: SUCCESS", so any extra line of output could
+//     flip a deploy decision.
+//   * A failed validation calls error(), which aborts the build. The original
+//     only set currentBuild.result = 'ABORTED', which labels a build without
+//     stopping it - so "Deploy Changes to Production" ran anyway.
+//   * The deploy stage additionally guards on VALIDATION_PASSED, so it cannot
+//     run even if an earlier stage is edited to swallow its failure.
+//   * Credentials come from the Jenkins credential store, never from a build
+//     parameter that shows up in the console log.
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        timeout(time: 60, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        VENV = "${WORKSPACE}/.venv"
+        // Deploy gate. Flipped to 'true' only by a passing validation stage.
+        VALIDATION_PASSED = 'false'
+        // Never point CI at production Mongo: the seeds in data/ make the
+        // build reproducible and keep the pipeline runnable without secrets.
+        SEARCH_DATA_SOURCE = 'csv'
+        SEARCH_ARTIFACTS_DIR = "${WORKSPACE}/artifacts"
+        PIP_DISABLE_PIP_VERSION_CHECK = '1'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                cleanWs(deleteDirs: true, notFailBuild: true)
+                echo "[info] PR #${env.ghprbPullId} by ${env.ghprbPullAuthorLogin}"
+                echo "[info] ${env.ghprbSourceBranch} -> ${env.ghprbTargetBranch}"
+
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[name: "origin/${env.ghprbSourceBranch}"]],
+                    extensions: [
+                        [$class: 'PreBuildMerge', options: [mergeTarget: 'stage', mergeRemote: 'origin']],
+                        [$class: 'CloneOption', shallow: false, noTags: false]
+                    ],
+                    userRemoteConfigs: [[
+                        credentialsId: 'github-credentials',
+                        url: 'https://github.com/projectpro-product/sbert-search-bar.git'
+                    ]]
+                ])
+            }
+        }
+
+        stage('Environment') {
+            steps {
+                sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                python3 -m venv "$VENV"
+                "$VENV/bin/pip" install --upgrade pip
+                "$VENV/bin/pip" install -e '.[ml,app,dev]'
+                "$VENV/bin/python" -m spacy download en_core_web_sm
+                '''
+            }
+        }
+
+        stage('Quality') {
+            // Lint and type-check before spending minutes on a model build.
+            steps {
+                sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                "$VENV/bin/ruff" check src tests
+                "$VENV/bin/ruff" format --check src tests
+                "$VENV/bin/mypy" || echo "[warn] mypy reported issues (non-blocking)"
+                '''
+            }
+        }
+
+        stage('Unit Tests') {
+            // Note the path: the original ran `discover -s test` against a
+            // directory named `tests`, so unittest found zero tests and the
+            // stage passed unconditionally.
+            steps {
+                sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                "$VENV/bin/pytest" --junitxml=reports/junit.xml \
+                                   --cov --cov-report=xml:reports/coverage.xml
+                '''
+            }
+            post {
+                always {
+                    junit allowEmptyResults: false, testResults: 'reports/junit.xml'
+                }
+            }
+        }
+
+        stage('Snapshot Production Artifacts') {
+            // Keeps a copy of what is live so the rebuild can be diffed
+            // against it. `sbert-search build` also snapshots the mappings,
+            // but restoring prod artifacts first is what makes the diff
+            // meaningful for a PR built from a clean workspace.
+            steps {
+                withCredentials([string(credentialsId: 'artifact-store-url', variable: 'ARTIFACT_URL')]) {
+                    sh '''#!/usr/bin/env bash
+                    set -euo pipefail
+                    mkdir -p "$SEARCH_ARTIFACTS_DIR"
+                    if curl -fsSL "$ARTIFACT_URL/project_mappings.csv" \
+                            -o "$SEARCH_ARTIFACTS_DIR/project_mappings.csv"; then
+                        echo "[info] Fetched deployed mappings for comparison"
+                    else
+                        echo "[warn] No deployed mappings available - first build"
+                    fi
+                    '''
+                }
+            }
+        }
+
+        stage('Build Search Index') {
+            steps {
+                sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                "$VENV/bin/sbert-search" build
+                "$VENV/bin/sbert-search" check-index
+                '''
+            }
+        }
+
+        stage('Validate Index') {
+            steps {
+                script {
+                    // Exit 0 = deployable, 3 = validation failed, 1 = error.
+                    def status = sh(
+                        returnStatus: true,
+                        script: '#!/usr/bin/env bash\nset -uo pipefail\n"$VENV/bin/sbert-search" validate'
+                    )
+                    if (status == 0) {
+                        env.VALIDATION_PASSED = 'true'
+                        echo '[info] Index validated - eligible for deployment'
+                    } else if (status == 3) {
+                        error('[error] Change validation failed: the rebuilt index does not behave correctly. Refusing to deploy.')
+                    } else {
+                        error("[error] Validation could not run (exit ${status}). Refusing to deploy.")
+                    }
+                }
+            }
+        }
+
+        stage('Publish to Stage') {
+            when { expression { env.VALIDATION_PASSED == 'true' } }
+            steps {
+                archiveArtifacts artifacts: 'artifacts/*', fingerprint: true
+                withCredentials([usernamePassword(
+                    credentialsId: 'github-credentials',
+                    usernameVariable: 'GIT_USER',
+                    passwordVariable: 'GIT_TOKEN'
+                )]) {
+                    sh '''#!/usr/bin/env bash
+                    set -euo pipefail
+                    git config user.email "jenkins@projectpro.io"
+                    git config user.name "jenkins-server"
+                    git checkout stage
+                    git pull --rebase origin stage
+                    git merge --no-edit "origin/${ghprbSourceBranch}"
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/projectpro-product/sbert-search-bar.git" stage
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to Production') {
+            // Second line of defence. Even if an earlier stage is changed to
+            // swallow its failure, this cannot run unless validation passed.
+            when { expression { env.VALIDATION_PASSED == 'true' } }
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'github-credentials',
+                    usernameVariable: 'GIT_USER',
+                    passwordVariable: 'GIT_TOKEN'
+                )]) {
+                    sh '''#!/usr/bin/env bash
+                    set -euo pipefail
+                    git checkout prod
+                    git pull --rebase origin prod
+                    git merge --no-edit stage
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/projectpro-product/sbert-search-bar.git" prod
+                    '''
+                }
+                build job: 'job-update-searchbar', parameters: [], wait: true
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "[error] Build ${env.BUILD_NUMBER} failed - production was not modified."
+        }
+        cleanup {
+            cleanWs(deleteDirs: true, notFailBuild: true)
+        }
+    }
+}

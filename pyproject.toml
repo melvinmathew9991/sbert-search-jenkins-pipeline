@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sbert-search-bar"
+version = "1.0.0"
+description = "Semantic project search over SBERT embeddings and a FAISS index, with a Jenkins CI/CD pipeline."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+
+# Core dependencies only. Everything the *pipeline* needs to run lives in the
+# `ml` extra so that unit tests, linting and config validation stay installable
+# in seconds on a CI runner that never touches a transformer model.
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+]
+
+[project.optional-dependencies]
+ml = [
+    "sentence-transformers>=3.0",
+    "faiss-cpu>=1.8",
+    "spacy>=3.7",
+    "nltk>=3.8",
+    "openpyxl>=3.1",
+]
+mongo = ["pymongo[srv]>=4.6"]
+app = ["streamlit>=1.30"]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pre-commit>=3.7",
+]
+
+[project.scripts]
+sbert-search = "sbert_search.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sbert_search = ["app/*.css", "app/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "ml: requires the heavy ML stack (sentence-transformers, faiss, spacy)",
+    "mongo: requires a reachable MongoDB instance",
+]
+
+[tool.coverage.run]
+source = ["sbert_search"]
+branch = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["sbert_search"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true

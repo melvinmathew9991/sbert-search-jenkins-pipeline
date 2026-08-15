@@ -1,0 +1,47 @@
+# --- Secrets -----------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Build artifacts ---------------------------------------------------
+# The search index and its mappings are BUILD OUTPUT, not source. Committing
+# them was the original design and it meant every rebuild produced a binary
+# diff, two people could commit conflicting indexes, and the file in git could
+# silently disagree with the model that supposedly produced it. They are
+# published by the pipeline instead (see docs/PIPELINE.md).
+artifacts/*
+!artifacts/.gitkeep
+*.index
+*.index.npy
+manifest.json
+project_mappings*.csv
+temp_ml/
+log.txt
+
+# --- Python ------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# --- Tooling -----------------------------------------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+reports/
+
+# --- Editors and OS ----------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

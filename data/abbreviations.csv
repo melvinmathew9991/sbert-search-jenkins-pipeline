@@ -1,0 +1,56 @@
+acronym,context
+ANN,Artificial Neural Network
+API,Application Programming Interface
+CNN,Convolutional Neural network
+GAN,Generative Adversarial Network
+CycleGAN,Cycle Generative Adversarial Network
+GBM,Gradient Boosting Machine
+HMM,Hidden Markov Model
+KNN,k-Nearest Neighbors
+LReLU,Leaky ReLU
+LSTM,Long Short Term memory
+NLP,Natural Language Processing
+OLS,Ordinary Least Squares Regression
+OCR,Optical Character Recognition
+PCA,Principal Component Analysis
+ReLU,Rectified Linear Unit
+RNN,Recurrent Neural Network
+SVD,singular value decomposition
+SGD,Stochastic Gradient Descent
+SVM,Support Vector Machine
+TFIDF,"Term Frequency Inverse Document Frequency, natural language processing"
+EDA,Exploratory Data Analysis visualization
+ARCH,Autoregressive Conditional Heteroskedasticity
+GARCH,Generalized AutoRegressive Conditional Heteroskedasticity
+ALBERT,A Lite BERT and is a modified version of BERT NLP model
+ACF,Auto Correlation Function
+AR,Auto-Regressive Model
+MA,Moving Average Model
+ARMA,Auto Regressive Moving Average Model
+ARIMA,Auto Regressive Integrated Moving Average Model
+ConvRNN,convolutional recurrent neural network crnn
+YOLOv4,You Only Look Once It is a real time object recognition system
+LSH graph,locality sensitive hashing
+Mask RCNN,Region Based Convolutional Neural Network for object detection
+Unet,Convolutional Networks for Biomedical Image Segmentation
+VGG,Visual Geometry Group deep Convolutional Neural Network CNN architecture with multiple layers
+LSA,Latent semantic analysis Natural Language Processing NLP technique to determine themes within text mathematically
+GRU,A gated recurrent unit GRU is part of a specific model of recurrent neural network that intends to use connections through a sequence of nodes to perform machine learning tasks associated with memory and clustering
+SARIMAX,Seasonal Auto Regressive Integrated Moving Average with eXogenous factors
+ARIMAX,Autoregressive Integrated Moving Average with Explanatory Variable
+AWS,Amazon Web Services Cloud
+Azure,Microsoft Azure Cloud
+S3,Simple Storage System
+GCP,Google Cloud Platform
+GCLB,Google Cloud Load Balancer
+EC2,Elastic Compute Cloud
+SQL,Structured Query Language
+DDL,Data Definition Language
+DML,Data Manipulation Language
+ETL,Extract Transform Load
+AWS EC2,Amazon Web Services Cloud virtual machine elastic cloud compute
+AWS EMR, Amazon Elastic MapReduce is a managed cluster platform that simplifies running big data frameworks
+VM cloudera,Virtual Machine Cloudera
+CI CD,Continuous Integration Continuous Delivery
+CI,Continuous Integration 
+CD,Continuous Delivery

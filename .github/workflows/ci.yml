@@ -1,0 +1,78 @@
+# Portable CI, independent of the Jenkins server.
+#
+# Jenkins owns the deploy path; this workflow gives every push the same lint,
+# type and test gates without needing an agent. The fast job installs no ML
+# dependencies at all - the pipeline is exercised with the hashing embedder and
+# the exact numpy index, so it completes in well under a minute.
+
+name: CI
+
+on:
+  push:
+    branches: [main, stage, prod]
+  pull_request:
+    branches: [main, stage]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, type-check and test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: Ruff (lint)
+        run: ruff check src tests
+
+      - name: Ruff (format)
+        run: ruff format --check src tests
+
+      - name: Mypy
+        run: mypy
+        continue-on-error: true
+
+      - name: Tests
+        run: pytest --cov --cov-report=term-missing --cov-report=xml
+
+      - name: Pipeline smoke test
+        # Runs the real entry points end to end on the committed seed data.
+        env:
+          SEARCH_DATA_SOURCE: csv
+          SEARCH_TEXT_BACKEND: simple
+          SEARCH_EMBEDDING_BACKEND: hashing
+        run: |
+          sbert-search build --index-backend numpy
+          sbert-search check-index
+          sbert-search search "credit card fraud detection"
+          sbert-search monitor
+          sbert-search validate
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

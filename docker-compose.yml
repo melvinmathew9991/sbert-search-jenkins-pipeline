@@ -1,0 +1,42 @@
+# Local run. `artifacts` is a named volume shared between the builder and the
+# app so the index survives container restarts and the app never serves an
+# index it did not finish writing.
+
+services:
+  build-index:
+    # One-shot: builds the index, then exits. The app waits for it.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["sbert-search", "build"]
+    environment:
+      SEARCH_DATA_SOURCE: ${SEARCH_DATA_SOURCE:-csv}
+      SEARCH_MONGO_URI: ${SEARCH_MONGO_URI:-}
+      SEARCH_TEXT_BACKEND: ${SEARCH_TEXT_BACKEND:-spacy}
+      SEARCH_EMBEDDING_BACKEND: ${SEARCH_EMBEDDING_BACKEND:-sbert}
+    volumes:
+      - ./data:/app/data:ro
+      - artifacts:/app/artifacts
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${APP_PORT:-8501}:8501"
+    environment:
+      SEARCH_DATA_SOURCE: ${SEARCH_DATA_SOURCE:-csv}
+      SEARCH_MONGO_URI: ${SEARCH_MONGO_URI:-}
+      SEARCH_TEXT_BACKEND: ${SEARCH_TEXT_BACKEND:-spacy}
+      SEARCH_EMBEDDING_BACKEND: ${SEARCH_EMBEDDING_BACKEND:-sbert}
+      SEARCH_NUM_SEARCH_RESULTS: ${SEARCH_NUM_SEARCH_RESULTS:-3}
+    volumes:
+      - ./data:/app/data:ro
+      - artifacts:/app/artifacts
+    depends_on:
+      build-index:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  artifacts:

@@ -1,0 +1,142 @@
+// Data-drift pipeline: runs on a schedule against the production database.
+//
+// Its only job is to answer "has upstream data moved away from what is
+// deployed?" and, if so, open a PR so the *code* pipeline
+// (Jenkinsfile.code_monitor) runs the full build-validate-deploy path with all
+// of its gates. This job never deploys directly - a data change gets the same
+// scrutiny as a code change.
+//
+// `sbert-search monitor` exits 0 for "no drift" and 2 for "drift found", so
+// the decision is a process exit code rather than a grep of log.txt.
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    triggers {
+        // Daily at 02:00. The original had no trigger; drift was noticed only
+        // when someone happened to run the job.
+        cron('H 2 * * *')
+    }
+
+    environment {
+        VENV = "${WORKSPACE}/.venv"
+        DRIFT_DETECTED = 'false'
+        SEARCH_DATA_SOURCE = 'mongo'
+        SEARCH_ARTIFACTS_DIR = "${WORKSPACE}/artifacts"
+        PIP_DISABLE_PIP_VERSION_CHECK = '1'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                cleanWs(deleteDirs: true, notFailBuild: true)
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[name: 'origin/prod']],
+                    userRemoteConfigs: [[
+                        credentialsId: 'github-credentials',
+                        url: 'https://github.com/projectpro-product/sbert-search-bar.git'
+                    ]]
+                ])
+            }
+        }
+
+        stage('Environment') {
+            steps {
+                sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                python3 -m venv "$VENV"
+                "$VENV/bin/pip" install --upgrade pip
+                "$VENV/bin/pip" install -e '.[mongo]'
+                '''
+            }
+        }
+
+        stage('Fetch Deployed Mappings') {
+            steps {
+                withCredentials([string(credentialsId: 'artifact-store-url', variable: 'ARTIFACT_URL')]) {
+                    sh '''#!/usr/bin/env bash
+                    set -euo pipefail
+                    mkdir -p "$SEARCH_ARTIFACTS_DIR"
+                    curl -fsSL "$ARTIFACT_URL/project_mappings.csv" \
+                         -o "$SEARCH_ARTIFACTS_DIR/project_mappings.csv" \
+                      || echo "[warn] No deployed mappings - drift check will require a build"
+                    '''
+                }
+            }
+        }
+
+        stage('Check Data Drift') {
+            steps {
+                // The Mongo URI is injected here and nowhere else. It is a
+                // Jenkins secret, so it is masked in the console output; the
+                // original embedded the live credentials in src/dataset.py.
+                withCredentials([string(credentialsId: 'mongo-uri', variable: 'SEARCH_MONGO_URI')]) {
+                    script {
+                        def status = sh(
+                            returnStatus: true,
+                            script: '#!/usr/bin/env bash\nset -uo pipefail\n"$VENV/bin/sbert-search" monitor'
+                        )
+                        if (status == 0) {
+                            echo '[info] Upstream data matches production - nothing to do'
+                        } else if (status == 2) {
+                            env.DRIFT_DETECTED = 'true'
+                            echo '[info] Data drift detected - opening a retraining PR'
+                        } else {
+                            error("[error] Drift check failed to run (exit ${status})")
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Open Retraining PR') {
+            // Deliberately a PR, not a deploy: this hands control to the code
+            // pipeline so the rebuilt index still has to pass validation.
+            when { expression { env.DRIFT_DETECTED == 'true' } }
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'github-credentials',
+                    usernameVariable: 'GIT_USER',
+                    passwordVariable: 'GIT_TOKEN'
+                )]) {
+                    sh '''#!/usr/bin/env bash
+                    set -euo pipefail
+                    BRANCH="auto/data-refresh-${BUILD_NUMBER}"
+                    git config user.email "jenkins@projectpro.io"
+                    git config user.name "jenkins-server"
+                    git checkout stage
+                    git pull --rebase origin stage
+                    git checkout -b "$BRANCH"
+
+                    # An empty commit is enough to trigger the PR pipeline: the
+                    # rebuild reads its data from the source of truth, not from
+                    # anything carried in the commit.
+                    git commit --allow-empty \
+                        -m "[jenkins] data refresh: upstream drift detected (build ${BUILD_NUMBER})"
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/projectpro-product/sbert-search-bar.git" "$BRANCH"
+
+                    gh pr create --base stage --head "$BRANCH" \
+                        --title "[auto] Retrain search index: upstream data changed" \
+                        --body "Opened by data_monitor build ${BUILD_NUMBER}. Merging runs the full validate-and-deploy pipeline."
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "[error] Drift check ${env.BUILD_NUMBER} failed - production was not modified."
+        }
+        cleanup {
+            cleanWs(deleteDirs: true, notFailBuild: true)
+        }
+    }
+}
