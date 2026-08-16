@@ -41,7 +41,7 @@ pipeline {
                     branches: [[name: 'origin/prod']],
                     userRemoteConfigs: [[
                         credentialsId: 'github-credentials',
-                        url: 'https://github.com/melvinmathew9991/sbert-search-bar.git'
+                        url: 'https://github.com/melvinmathew9991/sbert-search-jenkins-pipeline.git'
                     ]]
                 ])
             }
@@ -120,7 +120,7 @@ pipeline {
                     # anything carried in the commit.
                     git commit --allow-empty \
                         -m "[jenkins] data refresh: upstream drift detected (build ${BUILD_NUMBER})"
-                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-bar.git" "$BRANCH"
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-jenkins-pipeline.git" "$BRANCH"
 
                     gh pr create --base stage --head "$BRANCH" \
                         --title "[auto] Retrain search index: upstream data changed" \

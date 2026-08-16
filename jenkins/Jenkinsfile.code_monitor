@@ -50,7 +50,7 @@ pipeline {
                     ],
                     userRemoteConfigs: [[
                         credentialsId: 'github-credentials',
-                        url: 'https://github.com/melvinmathew9991/sbert-search-bar.git'
+                        url: 'https://github.com/melvinmathew9991/sbert-search-jenkins-pipeline.git'
                     ]]
                 ])
             }
@@ -165,7 +165,7 @@ pipeline {
                     git checkout stage
                     git pull --rebase origin stage
                     git merge --no-edit "origin/${ghprbSourceBranch}"
-                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-bar.git" stage
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-jenkins-pipeline.git" stage
                     '''
                 }
             }
@@ -186,7 +186,7 @@ pipeline {
                     git checkout prod
                     git pull --rebase origin prod
                     git merge --no-edit stage
-                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-bar.git" prod
+                    git push "https://${GIT_USER}:${GIT_TOKEN}@github.com/melvinmathew9991/sbert-search-jenkins-pipeline.git" prod
                     '''
                 }
                 build job: 'job-update-searchbar', parameters: [], wait: true
