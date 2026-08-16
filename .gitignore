@@ -13,12 +13,17 @@
 # published by the pipeline instead (see docs/PIPELINE.md).
 artifacts/*
 !artifacts/.gitkeep
-*.index
-*.index.npy
-manifest.json
-project_mappings*.csv
 temp_ml/
 log.txt
+
+# Scoped to artifacts/ deliberately. These patterns used to be unanchored, so
+# `project_mappings*.csv` also swallowed `data/project_mappings.csv` and any
+# future `manifest.json` anywhere in the tree - ignoring files by name rather
+# than by role.
+artifacts/*.index
+artifacts/*.npy
+artifacts/manifest.json
+artifacts/project_mappings*.csv
 
 # --- Python ------------------------------------------------------------
 __pycache__/
