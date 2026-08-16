@@ -72,7 +72,10 @@ ignore = ["B008"]
 "tests/*" = ["B011"]
 
 [tool.mypy]
-python_version = "3.10"
+# Deliberately not pinning `python_version`. The CI matrix runs mypy on each
+# supported interpreter, and each run should analyse under its own version:
+# pinning 3.10 made mypy read 3.12's numpy stubs (PEP 695 `type` statements)
+# under 3.10 syntax rules, which is a parse error, not a real finding.
 packages = ["sbert_search"]
 ignore_missing_imports = true
 warn_unused_ignores = true
