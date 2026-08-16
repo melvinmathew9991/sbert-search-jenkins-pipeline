@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Semantic project search over SBERT embeddings and a FAISS index, with a Jenkins CI/CD pipeline."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Proprietary" }
+license = { text = "MIT" }
 
 # Core dependencies only. Everything the *pipeline* needs to run lives in the
 # `ml` extra so that unit tests, linting and config validation stay installable
@@ -45,7 +45,7 @@ sbert-search = "sbert_search.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-sbert_search = ["app/*.css", "app/*.png"]
+sbert_search = ["py.typed", "app/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

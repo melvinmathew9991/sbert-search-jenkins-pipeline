@@ -30,5 +30,5 @@ def configure_logging(level: int = logging.INFO) -> None:
         root.propagate = False
         _CONFIGURED = True
     else:
-        for handler in root.handlers:
-            handler.setLevel(level)
+        for existing in root.handlers:
+            existing.setLevel(level)

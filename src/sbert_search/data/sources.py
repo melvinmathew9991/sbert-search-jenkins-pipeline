@@ -15,7 +15,7 @@ change to calling code.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import pandas as pd
 
@@ -94,9 +94,11 @@ class MongoDataSource:
     def __init__(self, uri: str, database: str) -> None:
         self._uri = uri
         self._database = database
-        self._client = None  # type: ignore[var-annotated]
+        # Annotated as Any because pymongo is an optional extra: importing
+        # MongoClient for a real annotation would defeat the lazy import below.
+        self._client: Any = None
 
-    def _collection(self, name: str):
+    def _collection(self, name: str) -> Any:
         if self._client is None:
             try:
                 from pymongo import MongoClient

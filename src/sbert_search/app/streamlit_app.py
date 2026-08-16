@@ -22,7 +22,7 @@ from sbert_search.index.vector_index import IndexIntegrityError
 from sbert_search.pipeline.search import SearchService, load_search_service
 
 ASSETS = Path(__file__).resolve().parent
-APP_TITLE = "ProjectPro Search Bar"
+APP_TITLE = "Semantic Project Search"
 
 
 @st.cache_resource(show_spinner="Loading search index...")
@@ -40,9 +40,6 @@ def main() -> None:
     settings = get_settings()
     st.set_page_config(page_title=APP_TITLE, page_icon="🔍", layout="centered")
 
-    logo = ASSETS / "projectpro_logo_black.png"
-    if logo.exists():
-        st.image(str(logo), width=350)
     st.title(APP_TITLE)
     _inject_css()
 

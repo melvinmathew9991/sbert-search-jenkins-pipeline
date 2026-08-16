@@ -1,8 +1,8 @@
 # SBERT Search Bar
 
-Semantic search over ProjectPro projects: SBERT sentence embeddings indexed with
-FAISS, served by Streamlit, rebuilt and deployed by Jenkins whenever the code or
-the upstream data changes.
+Semantic search over a catalogue of data-science projects: SBERT sentence
+embeddings indexed with FAISS, served by Streamlit, rebuilt and deployed by
+Jenkins whenever the code or the upstream data changes.
 
 The pipeline's central promise is that **a change that breaks search cannot
 reach production**. Everything in this repository is arranged around making that
@@ -177,6 +177,16 @@ data/                  committed seed data (12 projects)
 
 ## Provenance
 
-This is a rebuild of a ProjectPro course project. What changed and why is
-recorded in [`docs/MIGRATION.md`](docs/MIGRATION.md); the original snapshots are
-preserved unmodified under `../Repositories-folder/`.
+This began as a ProjectPro course project and was rebuilt from the ground up —
+package layout, configuration, index integrity, tests, Jenkins jobs and docs.
+What changed and why, defect by defect, is recorded in
+[`docs/MIGRATION.md`](docs/MIGRATION.md). The original course snapshots are kept
+privately as the historical record and are not part of this repository.
+
+The seed data under `data/` is a small sample of project titles and
+descriptions, retained so the pipeline is runnable end to end without a
+database.
+
+## License
+
+[MIT](LICENSE).

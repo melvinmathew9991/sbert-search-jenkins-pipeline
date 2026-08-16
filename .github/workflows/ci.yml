@@ -47,7 +47,6 @@ jobs:
 
       - name: Mypy
         run: mypy
-        continue-on-error: true
 
       - name: Tests
         run: pytest --cov --cov-report=term-missing --cov-report=xml

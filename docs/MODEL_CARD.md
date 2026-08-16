@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Task** | Semantic retrieval: free-text query → ranked ProjectPro projects |
+| **Task** | Semantic retrieval: free-text query → ranked data-science projects |
 | **Model** | `all-MiniLM-L6-v2` (Sentence-Transformers), used as-is, not fine-tuned |
 | **Embedding dim** | 384, L2-normalised |
 | **Index** | FAISS `IndexFlatIP` — exact inner product over unit vectors = cosine |
