@@ -43,12 +43,69 @@ def load_search_service_with(settings, source, embedder, normalizer) -> SearchSe
     )
 
 
+class _ConstantScoreIndex:
+    """An index that scores every query identically.
+
+    Stands in for the class of regressions - a collapsed embedding space, an
+    all-zero vector matrix, a stubbed model - where search keeps returning
+    results but they carry no information.
+    """
+
+    backend = "numpy"
+
+    def __init__(self, real, score: float = 0.5) -> None:
+        self._real = real
+        self._score = score
+
+    @property
+    def dimension(self) -> int:
+        return self._real.dimension
+
+    @property
+    def size(self) -> int:
+        return self._real.size
+
+    def add(self, vectors) -> None:
+        self._real.add(vectors)
+
+    def search(self, query, top_k):
+        from sbert_search.index.vector_index import SearchHit
+
+        return [SearchHit(position=i, score=self._score) for i in range(min(top_k, self.size))]
+
+    def save(self, path) -> None:
+        self._real.save(path)
+
+    @classmethod
+    def resolve_path(cls, base):
+        return NumpyIndex.resolve_path(base)
+
+
 class TestBuild:
     def test_writes_every_artifact(self, settings, built):
         assert settings.index_path.with_suffix(".npy").exists()
         assert settings.manifest_path.exists()
         assert settings.mappings_path.exists()
         assert built.num_projects == len(PROJECTS)
+
+    def test_reports_the_index_file_it_actually_wrote(self, settings, built):
+        # The numpy backend writes `search.npy`; the result used to report
+        # `search.index`, naming a path that was never created.
+        assert built.index_path.exists()
+        assert built.index_path.name == "search.npy"
+
+    def test_rebuild_removes_the_other_backend_s_stale_index(
+        self, settings, source, embedder, normalizer, built
+    ):
+        # Switching backends changes the artifact name. Leaving both behind
+        # means the directory holds two indexes while the manifest names one.
+        stale = settings.index_path
+        stale.write_bytes(b"a faiss index from an earlier build")
+        build_index(
+            settings, source=source, embedder=embedder, normalizer=normalizer, index_backend="numpy"
+        )
+        assert not stale.exists()
+        assert settings.index_path.with_suffix(".npy").exists()
 
     def test_mappings_row_order_matches_the_manifest_hash(self, settings, built):
         from sbert_search.index.vector_index import hash_titles
@@ -259,6 +316,42 @@ class TestValidate:
         mappings = pd.read_csv(settings.mappings_path)
         report = validate(service, mappings, mappings, settings=settings_zero)
         assert report.checks_run == 1
+
+    def test_control_probe_rejects_an_index_that_does_not_discriminate(
+        self, settings, source, embedder, normalizer, built
+    ):
+        """The regression that motivated rewriting the probe.
+
+        The previous check asked whether ``CONTROL_QUERY`` appeared among the
+        returned *titles*. No project is titled that sentence, so it always
+        passed - even for an index returning identical confident scores for
+        every query. This pins the failure mode it now catches.
+        """
+        service = make_service(settings, source, embedder, normalizer)
+        mappings = pd.read_csv(settings.mappings_path)
+        degenerate = SearchService(
+            index=_ConstantScoreIndex(service._index),
+            titles=service._titles,
+            embedder=embedder,
+            normalizer=normalizer,
+            min_score=0.0,
+        )
+
+        report = validate(degenerate, mappings, mappings, settings=settings)
+
+        assert not report.passed
+        assert any("does not discriminate" in f for f in report.failures)
+
+    def test_a_healthy_index_passes_the_discrimination_probe(
+        self, settings, source, embedder, normalizer, built
+    ):
+        # The complement of the test above: the probe must not false-alarm on a
+        # working index, or the deploy gate becomes noise people learn to skip.
+        service = make_service(settings, source, embedder, normalizer)
+        mappings = pd.read_csv(settings.mappings_path)
+        report = validate(service, mappings, mappings, settings=settings)
+        assert report.passed
+        assert not report.failures
 
 
 class TestMonitor:

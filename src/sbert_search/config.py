@@ -16,9 +16,30 @@ from typing import Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Repository root: .../src/sbert_search/config.py -> up three levels.
 PACKAGE_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = PACKAGE_DIR.parent.parent
+
+
+def _project_root() -> Path:
+    """Where ``data/`` and ``artifacts/`` live by default.
+
+    In a source checkout the package sits at ``<root>/src/sbert_search``, so the
+    root is two levels up. Installed normally it sits in ``site-packages``, and
+    two levels up is ``lib/python3.x`` - a directory that has nothing to do with
+    this project and is usually not writable. That is why the Docker image has
+    always had to set ``SEARCH_DATA_DIR`` and ``SEARCH_ARTIFACTS_DIR``
+    explicitly: the defaults were wrong there and the environment masked it.
+
+    A checkout is identified by the ``pyproject.toml`` that must sit beside
+    ``src/``. Without it, fall back to the working directory, which is both
+    writable and what a CLI is expected to act on.
+    """
+    candidate = PACKAGE_DIR.parent.parent
+    if (candidate / "pyproject.toml").is_file():
+        return candidate
+    return Path.cwd()
+
+
+PROJECT_ROOT = _project_root()
 
 
 class Settings(BaseSettings):
@@ -60,6 +81,15 @@ class Settings(BaseSettings):
     text_backend: Literal["spacy", "simple"] = "spacy"
     spacy_model: str = "en_core_web_sm"
 
+    # --- Service ---------------------------------------------------------
+    # Where the Streamlit front end reaches the FastAPI service. The UI holds
+    # no index of its own, so this is the only thing it needs to find serving.
+    api_url: str = "http://localhost:8000"
+    # Binds all interfaces because the service runs in a container, where
+    # binding loopback would make it unreachable from the compose network.
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+
     # --- Search ----------------------------------------------------------
     num_search_results: int = 3
     # Results below this cosine similarity are dropped rather than shown as
@@ -71,6 +101,10 @@ class Settings(BaseSettings):
     # be considered deployable. Read by the Jenkins deploy gate.
     validation_threshold: float = 0.5
     validation_sample_size: int = 5
+    # The control query must score below this multiple of the mean score of the
+    # genuine title probes. 1.0 means "below the mean". Raise it to loosen the
+    # discrimination check, lower it to demand a wider margin.
+    validation_control_ratio: float = 1.0
 
     @model_validator(mode="after")
     def _check_mongo_credentials(self) -> Settings:

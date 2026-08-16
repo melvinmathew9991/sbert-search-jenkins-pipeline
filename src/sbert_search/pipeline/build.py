@@ -110,7 +110,10 @@ def build_index(
         dimension=vectors.shape[1],
         embedding_model=embedder.name,
         index_backend=index.backend,
-        index_path=settings.index_path,
+        # The resolved path, not settings.index_path: the numpy backend writes
+        # `search.npy`, so reporting `search.index` named a file that was never
+        # created and sent anyone verifying the build to a missing path.
+        index_path=type(index).resolve_path(settings.index_path),
         mappings_path=settings.mappings_path,
     )
 
@@ -125,7 +128,15 @@ def _snapshot_previous_mappings(settings: Settings) -> None:
 
 
 def _write_artifacts(settings: Settings, index, manifest, corpus: pd.DataFrame) -> None:
-    """Stage all artifacts, then move them into place together."""
+    """Stage every artifact, then move them into place.
+
+    The move loop is ordered deliberately: the manifest goes **last**. Every
+    reader reaches the index through the manifest, so until the manifest names
+    the new build the old one stays authoritative, and a crash part-way through
+    leaves a set that ``load_index`` rejects rather than one it silently
+    mis-serves. This is failure-atomic, not atomic - POSIX gives no way to move
+    three files as one operation.
+    """
     with tempfile.TemporaryDirectory(dir=settings.artifacts_dir) as staging_dir:
         staging = Path(staging_dir)
         staged_index = staging / settings.index_path.name
@@ -133,5 +144,29 @@ def _write_artifacts(settings: Settings, index, manifest, corpus: pd.DataFrame) 
         (staging / settings.manifest_path.name).write_text(manifest.to_json(), encoding="utf-8")
         corpus.loc[:, ["title"]].to_csv(staging / settings.mappings_path.name, index=False)
 
-        for staged in sorted(staging.iterdir()):
+        manifest_name = settings.manifest_path.name
+        staged_files = sorted(staging.iterdir(), key=lambda p: p.name == manifest_name)
+        for staged in staged_files:
             shutil.move(str(staged), str(settings.artifacts_dir / staged.name))
+
+    _remove_stale_index(settings, index)
+
+
+def _remove_stale_index(settings: Settings, index) -> None:
+    """Delete the other backend's index file if a previous build left one.
+
+    Switching backends changes the artifact name (``search.index`` for faiss,
+    ``search.npy`` for numpy). Leaving the old file behind means the directory
+    holds two indexes while the manifest names one, which is exactly the
+    ambiguity the manifest exists to remove.
+    """
+    from sbert_search.index.vector_index import FaissIndex, NumpyIndex
+
+    keep = type(index).resolve_path(settings.index_path)
+    for candidate in {
+        FaissIndex.resolve_path(settings.index_path),
+        NumpyIndex.resolve_path(settings.index_path),
+    }:
+        if candidate != keep and candidate.exists():
+            candidate.unlink()
+            logger.info("Removed stale index from a previous backend: %s", candidate)

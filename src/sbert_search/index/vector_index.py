@@ -55,8 +55,31 @@ class Manifest:
 
     @classmethod
     def from_json(cls, payload: str) -> Manifest:
-        data = json.loads(payload)
-        known = {f for f in cls.__dataclass_fields__}
+        """Parse a manifest, or explain why it cannot be parsed.
+
+        A truncated or hand-edited manifest is an integrity problem like any
+        other, so it surfaces as :class:`IndexIntegrityError` with a rebuild
+        instruction rather than as a raw ``JSONDecodeError`` or ``TypeError``
+        from the dataclass constructor.
+        """
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise IndexIntegrityError(
+                f"the manifest is not valid JSON ({exc}). Rebuild the index: sbert-search build"
+            ) from exc
+        if not isinstance(data, dict):
+            raise IndexIntegrityError(
+                f"the manifest must be a JSON object, got {type(data).__name__}. "
+                "Rebuild the index: sbert-search build"
+            )
+        known = set(cls.__dataclass_fields__)
+        missing = sorted(known - data.keys())
+        if missing:
+            raise IndexIntegrityError(
+                f"the manifest is missing required field(s): {', '.join(missing)}. "
+                "Rebuild the index: sbert-search build"
+            )
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
@@ -82,6 +105,11 @@ class VectorIndex(Protocol):
     def search(self, query: np.ndarray, top_k: int) -> list[SearchHit]: ...
 
     def save(self, path: Path) -> None: ...
+
+    @classmethod
+    def resolve_path(cls, base: Path) -> Path:
+        """The file this backend actually writes for the configured base path."""
+        ...
 
 
 class NumpyIndex:
@@ -121,12 +149,19 @@ class NumpyIndex:
         ordered = candidates[np.argsort(-scores[candidates], kind="stable")]
         return [SearchHit(position=int(i), score=float(scores[i])) for i in ordered]
 
+    @classmethod
+    def resolve_path(cls, base: Path) -> Path:
+        """``np.save`` appends ``.npy`` unless the name already ends in it, so
+        the numpy backend's real artifact is ``search.npy``, not
+        ``search.index``. Callers must resolve rather than assume."""
+        return base.with_suffix(".npy")
+
     def save(self, path: Path) -> None:
-        np.save(path.with_suffix(".npy"), self._vectors)
+        np.save(self.resolve_path(path), self._vectors)
 
     @classmethod
     def load(cls, path: Path, dimension: int) -> NumpyIndex:
-        vectors = np.load(path.with_suffix(".npy"))
+        vectors = np.load(cls.resolve_path(path))
         index = cls(dimension)
         index.add(vectors)
         return index
@@ -168,12 +203,17 @@ class FaissIndex:
             if pos != -1
         ]
 
+    @classmethod
+    def resolve_path(cls, base: Path) -> Path:
+        """FAISS writes exactly the path it is given."""
+        return base
+
     def save(self, path: Path) -> None:
-        _import_faiss().write_index(self._index, str(path))
+        _import_faiss().write_index(self._index, str(self.resolve_path(path)))
 
     @classmethod
     def load(cls, path: Path, dimension: int) -> FaissIndex:
-        index = _import_faiss().read_index(str(path))
+        index = _import_faiss().read_index(str(cls.resolve_path(path)))
         return cls(dimension, _index=index)
 
 
@@ -265,6 +305,12 @@ def load_index(
         )
 
     loader = FaissIndex if manifest.backend == "faiss" else NumpyIndex
+    resolved = loader.resolve_path(index_path)
+    if not resolved.exists():
+        raise IndexIntegrityError(
+            f"the manifest describes a {manifest.backend!r} index but {resolved} does not "
+            "exist. Rebuild the index: sbert-search build"
+        )
     index = loader.load(index_path, manifest.dimension)
     if index.size != manifest.num_vectors:
         raise IndexIntegrityError(

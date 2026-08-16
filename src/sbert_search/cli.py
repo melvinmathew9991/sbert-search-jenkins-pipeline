@@ -48,7 +48,10 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
     settings = get_settings()
     service = load_search_service(settings)
-    results = service.search(args.query, args.top_k or settings.num_search_results)
+    # `is None`, not `or`: `--top-k 0` is falsy, so `or` silently replaced it
+    # with the default instead of reporting it as invalid.
+    top_k = settings.num_search_results if args.top_k is None else args.top_k
+    results = service.search(args.query, top_k)
     if not results:
         print("No relevant results found.")
         return EXIT_OK
@@ -98,6 +101,32 @@ def _cmd_check_index(_: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """Run the FastAPI service. Blocks until interrupted."""
+    try:
+        import uvicorn
+    except ImportError:
+        logger.error("uvicorn is not installed. Install the API extra: pip install -e '.[api]'")
+        return EXIT_ERROR
+
+    settings = get_settings()
+    uvicorn.run(
+        "sbert_search.api.asgi:app",
+        host=args.host or settings.api_host,
+        port=args.port or settings.api_port,
+        reload=args.reload,
+    )
+    return EXIT_OK
+
+
+def _positive_int(raw: str) -> int:
+    """argparse type for counts that are meaningless at zero or below."""
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or greater, got {value}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sbert-search",
@@ -117,7 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     search = subparsers.add_parser("search", help="query the built index")
     search.add_argument("query")
-    search.add_argument("--top-k", type=int, default=None)
+    search.add_argument(
+        "--top-k",
+        type=_positive_int,
+        default=None,
+        help="number of results (default: SEARCH_NUM_SEARCH_RESULTS)",
+    )
     search.set_defaults(func=_cmd_search)
 
     validate = subparsers.add_parser(
@@ -133,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = subparsers.add_parser("check-index", help="verify index/mappings/manifest consistency")
     check.set_defaults(func=_cmd_check_index)
+
+    serve = subparsers.add_parser("serve", help="run the FastAPI search service")
+    serve.add_argument("--host", default=None, help="default: SEARCH_API_HOST")
+    serve.add_argument("--port", type=_positive_int, default=None, help="default: SEARCH_API_PORT")
+    serve.add_argument("--reload", action="store_true", help="auto-reload on code changes (dev)")
+    serve.set_defaults(func=_cmd_serve)
 
     return parser
 

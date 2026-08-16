@@ -7,12 +7,15 @@ reordered results by corpus position instead of relevance.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
 from sbert_search.embeddings.backends import l2_normalize
 from sbert_search.index.vector_index import (
     IndexIntegrityError,
+    Manifest,
     NumpyIndex,
     build_manifest,
     create_index,
@@ -150,6 +153,42 @@ class TestManifestIntegrity:
         )
         assert loaded.size == 2
         assert manifest.num_vectors == 2
+
+
+class TestCorruptManifest:
+    """A damaged manifest is an integrity problem and must read like one.
+
+    These used to escape as ``JSONDecodeError`` and ``TypeError`` from the
+    dataclass constructor - accurate, but they tell an operator nothing about
+    what to do next.
+    """
+
+    def test_malformed_json_is_an_integrity_error(self):
+        with pytest.raises(IndexIntegrityError, match="not valid JSON"):
+            Manifest.from_json("{not json")
+
+    def test_a_missing_field_names_the_field(self):
+        with pytest.raises(IndexIntegrityError, match="missing required field"):
+            Manifest.from_json(json.dumps({"version": 1}))
+
+    def test_a_json_scalar_is_rejected(self):
+        with pytest.raises(IndexIntegrityError, match="must be a JSON object"):
+            Manifest.from_json("42")
+
+    def test_unknown_fields_are_ignored_for_forward_compatibility(self):
+        payload = json.loads(_manifest(["a"]).to_json())
+        payload["a_field_from_a_future_version"] = True
+        assert Manifest.from_json(json.dumps(payload)).num_vectors == 1
+
+
+class TestResolvePath:
+    def test_numpy_resolves_to_the_npy_file_it_writes(self, tmp_path):
+        assert NumpyIndex.resolve_path(tmp_path / "search.index").name == "search.npy"
+
+    def test_a_missing_index_file_is_reported_before_loading(self, tmp_path):
+        (tmp_path / "manifest.json").write_text(_manifest(["a"]).to_json(), encoding="utf-8")
+        with pytest.raises(IndexIntegrityError, match="does not exist"):
+            load_index(tmp_path / "search.index", tmp_path / "manifest.json", ["a"])
 
 
 class TestCreateIndex:
