@@ -64,10 +64,22 @@ What exists is a *correctness* gate (`sbert-search validate`), which checks that
 
 - a newly added project is findable by its own title;
 - a removed project is no longer findable;
-- a control sentence matching no project is not returned as a hit.
+- a meaningless control sentence scores **below the mean** of the genuine title
+  probes — i.e. the index still tells signal from noise.
 
-That is enough to catch a broken or stale index. It says **nothing** about
-whether results are *good* — a subtly worse model would pass every probe.
+The third check is relative rather than an absolute score floor because cosine
+scale depends on the embedding backend: the same control sentence scores 0.218
+under `hashing-256` and 0.352 under `hashing-64` on this corpus, against genuine
+minimums of 0.283 and 0.297. Any fixed threshold is either too loose for one or
+a false alarm for the other.
+
+It is worth knowing that this check previously could not fail at all — it asked
+whether the control sentence appeared among the returned *titles*, which no
+project is titled. See [AUDIT.md](AUDIT.md) §D1.
+
+That is enough to catch a broken, stale or collapsed index. It says **nothing**
+about whether results are *good* — a subtly worse model would still pass every
+probe.
 
 ### What to build next
 
@@ -104,7 +116,7 @@ semantic** and must never be used in production.
 ## Data
 
 - Source: MongoDB `MainDB` (`project_description`, `project_topics`,
-  `Abbreviations`), or the committed CSV seeds.
+  `Abbreviations`), or the committed CSV seeds in `data/`.
 - Seeds: 12 projects, 234 topic rows, 55 abbreviations.
 - No personal data. Project descriptions are public marketing copy.
 - Drift is monitored nightly on title set membership only — a *rewritten*

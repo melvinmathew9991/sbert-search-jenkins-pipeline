@@ -1,12 +1,23 @@
 # SBERT Search Bar
 
 Semantic search over a catalogue of data-science projects: SBERT sentence
-embeddings indexed with FAISS, served by Streamlit, rebuilt and deployed by
-Jenkins whenever the code or the upstream data changes.
+embeddings indexed with FAISS, served by a FastAPI service behind a Streamlit
+front end, rebuilt and deployed by Jenkins whenever the code or the upstream
+data changes.
 
 The pipeline's central promise is that **a change that breaks search cannot
 reach production**. Everything in this repository is arranged around making that
 promise true and testable.
+
+That promise is worth stating precisely, because an audit found the gate
+enforcing it was weaker than the sentence implied — one of its probes could not
+fail. It can now. What the gate proves today is that the index is present,
+consistent with its manifest, still finds what it should, and still
+discriminates between a real query and noise. What it does **not** prove is that
+results are *good*: there is no labelled relevance set yet, and
+[`docs/MODEL_CARD.md`](docs/MODEL_CARD.md) treats that as the project's most
+important open gap. See [`docs/AUDIT.md`](docs/AUDIT.md) for the findings and
+[`docs/ROADMAP.md`](docs/ROADMAP.md) for what closing it requires.
 
 ---
 
@@ -33,17 +44,30 @@ sbert-search search "credit card fraud detection"
 3. [0.149] Time Series Analysis Project in R on Stock Market forecasting
 ```
 
-For real semantic relevance, install the ML stack and drop the two backend
-overrides:
+To serve it over HTTP:
+
+```bash
+sbert-search serve                      # FastAPI on http://localhost:8000
+curl 'localhost:8000/search?q=credit+card+fraud+detection'
+```
+
+```json
+{"query":"credit card fraud detection","count":3,"results":[
+  {"rank":1,"title":"Credit Card Anomaly Detection using Autoencoders","score":0.230}]}
+```
+
+Interactive docs are at `/docs`. For real semantic relevance, install the ML
+stack and drop the three backend overrides:
 
 ```bash
 make install-ml          # sentence-transformers, faiss, spacy, nltk + en_core_web_sm
 cp .env.example .env     # then edit
 sbert-search build
-make app                 # Streamlit on http://localhost:8501
+make api                 # FastAPI on http://localhost:8000
+make ui                  # Streamlit on http://localhost:8501, in another shell
 ```
 
-Or with Docker, which builds the index and then serves it:
+Or with Docker, which builds the index, serves it, and puts the UI in front:
 
 ```bash
 docker compose up --build
@@ -61,8 +85,25 @@ process rather than on scraped log text.
 | `sbert-search check-index` | Verify index/mappings/manifest agree | `0` ok, `1` inconsistent |
 | `sbert-search validate` | **Deploy gate**: is the rebuilt index safe to ship? | `0` deploy, `3` do not deploy, `1` error |
 | `sbert-search monitor` | Has upstream data drifted from production? | `0` no drift, `2` drift, `1` error |
+| `sbert-search serve` | Run the FastAPI service | blocks until interrupted |
 
 `make help` lists the developer shortcuts.
+
+## HTTP API
+
+| Route | Purpose |
+|---|---|
+| `GET /health` | Liveness. True as soon as the process is up. |
+| `GET /ready` | Readiness. `503` while the index is missing or inconsistent. |
+| `POST /reload` | Adopt an index built after this instance started. |
+| `GET /index-info` | Which model, dimension, backend and build time are loaded. |
+| `GET /search?q=&top_k=` | Ranked results. Empty is `200` with `count: 0`. |
+
+Liveness and readiness answer different questions on purpose. The index is built
+by a *separate* job, so an instance that starts first comes up alive-but-unready
+and adopts the artifacts when they appear, rather than crash-looping. An
+orchestrator that conflates the two will route traffic at an instance that
+cannot answer.
 
 ## How it works
 
@@ -86,7 +127,7 @@ process rather than on scraped log text.
                   │  + manifest  │  manifest binds index <-> mappings <-> model
                   └──────┬───────┘
                          ▼
-              validate ──┴── serve (Streamlit)
+              validate ──┴── FastAPI ◀── Streamlit
 ```
 
 The same `TextNormalizer` processes documents at build time and queries at
@@ -145,10 +186,10 @@ Loading an index whose `titles_sha256` does not match the mappings raises
 ## Development
 
 ```bash
-make install     # dev tooling, no ML stack
-make lint        # ruff + mypy
-make test        # pytest (84 tests, ~3s, no network)
-make ci          # what CI runs: lint, test, full offline pipeline
+make install     # dev tooling + API, no ML stack
+make lint        # ruff + mypy (all hard gates)
+make test        # pytest (122 tests, ~4s, no network)
+make ci          # exactly what CI runs
 pre-commit install
 ```
 
@@ -168,12 +209,25 @@ src/sbert_search/
   embeddings/          SBERT (cached) and hashing backends
   index/               FAISS | numpy backends, manifest, integrity checks
   pipeline/            build, search, validate, monitor
-  app/                 Streamlit front end
+  api/                 FastAPI service; schemas are the wire contract
+  app/                 Streamlit front end (an HTTP client of the API)
 jenkins/               Jenkinsfile.code_monitor, Jenkinsfile.data_monitor
-docs/                  architecture, pipeline, model card, migration notes
-tests/                 84 tests, offline
+docs/                  architecture, pipeline, model card, migration, audit, roadmap
+tests/                 122 tests, offline
 data/                  committed seed data (12 projects)
 ```
+
+## Documentation
+
+| Document | What it answers |
+|---|---|
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | How the modules fit and why serving is a separate process |
+| [PIPELINE](docs/PIPELINE.md) | The Jenkins jobs and the gates between them |
+| [MODEL_CARD](docs/MODEL_CARD.md) | What the model does well, and what it cannot do |
+| [AUDIT](docs/AUDIT.md) | Every defect found, the evidence, the fix, the test |
+| [MIGRATION](docs/MIGRATION.md) | What changed from the course project, and why |
+| [ROADMAP](docs/ROADMAP.md) | What is next, and what has to happen first |
+| [CHANGELOG](CHANGELOG.md) | Version history |
 
 ## Provenance
 

@@ -1,10 +1,11 @@
 # Migration notes: what changed from the course project, and why
 
-The original lives unmodified under `../Repositories-folder/` (three snapshots
-of one repository: `main`, `stage`, `prod` — `stage` and `prod` were
-byte-identical apart from `jenkinsfiles/data_monitor`). This document records
-every substantive change, so a reviewer can check the reasoning rather than
-take the rewrite on trust.
+The original is a ProjectPro course project, kept unmodified outside this
+repository as three snapshots of one codebase: `main`, `stage` and `prod`, of
+which `stage` and `prod` were byte-identical apart from
+`jenkinsfiles/data_monitor`. It is not redistributed here, so the quotations
+below are the record. This document accounts for every substantive change, so a
+reviewer can check the reasoning rather than take the rewrite on trust.
 
 Findings are ordered by severity.
 
@@ -210,12 +211,18 @@ disagree with the model that produced it.
 
 ## 13. Abbreviations lived in a binary spreadsheet — *hygiene, low*
 
-**Was.** `data/Abbreviations.xlsx` — not diffable, so a change to the
+**Was.** `Abbreviations.xlsx` — not diffable, so a change to the
 abbreviation table was invisible in review, despite being a change that affects
 search results.
 
-**Now.** Converted to `data/abbreviations.csv` (55 rows, unchanged content). The
-`.xlsx` is still read if the CSV is absent.
+**Now.** Converted to `data/abbreviations.csv` (55 rows, unchanged content).
+
+The spreadsheet was carried alongside the CSV for a while, then removed once the
+two were shown to be identical — same 55 acronyms, zero differing expansions —
+which made it 15 KB of binary that nothing read, since the CSV takes precedence.
+The loader still accepts an `.xlsx` if no CSV is present, so a deployment
+supplying the original spreadsheet keeps working; the repository just no longer
+ships a redundant copy of its own seed data.
 
 ---
 

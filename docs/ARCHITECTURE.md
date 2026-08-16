@@ -50,12 +50,49 @@ src/sbert_search/
 │   ├── validate.py     The deploy gate. Returns a ValidationReport.
 │   └── monitor.py      Data drift. Returns a DriftReport.
 │
+├── api/
+│   ├── app.py          FastAPI factory. Owns the loaded SearchService, keeps
+│   │                   liveness and readiness distinct, serves /search.
+│   ├── schemas.py      The wire contract, declared separately from the internal
+│   │                   dataclasses so a refactor cannot silently change JSON.
+│   └── asgi.py         `uvicorn sbert_search.api.asgi:app`
+│
 └── app/
-    └── streamlit_app.py  UI. Caches the service; renders integrity errors.
+    └── streamlit_app.py  UI. An HTTP client of the API; holds no index.
 ```
 
-Dependencies point one way: `app` and `cli` → `pipeline` → `index`/`embeddings`/
-`text`/`data` → `config`. Nothing lower imports anything higher.
+Dependencies point one way: `app` → `api` (over HTTP) and `api`/`cli` →
+`pipeline` → `index`/`embeddings`/`text`/`data` → `config`. Nothing lower
+imports anything higher.
+
+## Why serving is a separate process
+
+The UI used to load the index into the Streamlit process. Two things were wrong
+with that. The search path could only be exercised through a browser, so there
+was no way to assert that a query returns the right JSON. And every UI replica
+carried its own copy of the index, so scaling the interface meant scaling
+memory that had nothing to do with the interface.
+
+```
+        ┌──────────────┐   HTTP    ┌──────────────┐
+        │  Streamlit   │ ────────▶ │   FastAPI    │
+        │  (no state)  │ ◀──────── │  /search     │
+        └──────────────┘   JSON    └──────┬───────┘
+                                          │ loads once at startup
+                                   ┌──────▼───────┐
+                                   │  artifacts/  │  written by `build`
+                                   └──────────────┘
+```
+
+`/health` and `/ready` are deliberately different questions. Liveness is true as
+soon as the process starts; readiness is false while the index is missing,
+mid-rebuild or inconsistent with its manifest. An orchestrator that treats them
+as one will route traffic at an instance that cannot answer.
+
+A failed load does not kill the process. The index is produced by a separate
+Jenkins job, so an instance that starts before the first build comes up
+**unready** and adopts the artifacts later via `POST /reload`, instead of
+crash-looping until the build happens to finish.
 
 ## The two protocols that carry the design
 
@@ -73,7 +110,14 @@ class VectorIndex(Protocol):
     def add(self, vectors: np.ndarray) -> None: ...
     def search(self, query: np.ndarray, top_k: int) -> list[SearchHit]: ...
     def save(self, path: Path) -> None: ...
+    @classmethod
+    def resolve_path(cls, base: Path) -> Path: ...
 ```
+
+`resolve_path` is there because the backends do not agree on a filename: FAISS
+writes exactly the path it is given, while `np.save` appends `.npy`. Callers
+that assumed the configured name were reporting `search.index` for builds that
+had produced `search.npy`. The backend now answers that question itself.
 
 `NumpyIndex` is not a toy: it is exact brute-force inner product, correct for
 any corpus this size, and it doubles as the reference implementation that the
@@ -97,13 +141,24 @@ index.add()               IndexFlatIP over unit vectors == cosine
       │
 build_manifest()          model, dim, count, sha256(titles), backend, built_at
       │
-_write_artifacts()        stage in a temp dir, then move everything into place
+_write_artifacts()        stage in a temp dir, then move into place, manifest last
 ```
 
-The final step matters: a crash mid-build cannot leave a fresh index paired with
-stale mappings, because nothing moves until all three files exist. There is a
-test that kills the embedder mid-build and asserts the previous artifacts are
-untouched.
+The final step matters, and it is worth being exact about what it guarantees.
+Everything is written to a temp directory first, so a build that fails *before*
+the move — the common case, since embedding is the slow and fragile part —
+cannot touch the deployed artifacts at all. A test kills the embedder mid-build
+and asserts the previous mappings are byte-identical afterwards.
+
+What staging cannot give is a single atomic swap: three files cannot be moved as
+one operation. So the move is **ordered**, manifest last. Every reader reaches
+the index through the manifest, so until the manifest is replaced the old build
+still governs; and if the process dies between moving the mappings and moving
+the manifest, the stale manifest's `titles_sha256` disagrees with the new
+mappings and the pair is *refused at load time* rather than served as though the
+build had finished. That path is tested too, by failing the manifest's move. The
+property is failure-atomic, not atomic, and the manifest is what converts a
+partial write into a loud error instead of a silent one.
 
 ## Query sequence
 
@@ -140,9 +195,14 @@ from. `manifest.json` binds them:
 | `normalized` | reasoning about whether scores are cosine |
 
 `load_search_service` checks all of them and raises `IndexIntegrityError` rather
-than serving results it cannot vouch for. The Streamlit app renders that as a
-"not serving until rebuilt" state — a visible outage is the correct response to
-silently wrong answers.
+than serving results it cannot vouch for. The API turns that into a `503` on
+`/ready` and `/search`, and the UI renders it as a "not serving until rebuilt"
+state — a visible outage is the correct response to silently wrong answers.
+
+A damaged manifest is part of the same contract: malformed JSON, a payload that
+is not an object, and a missing field all raise `IndexIntegrityError` naming
+what is wrong and the command to run, rather than escaping as a
+`JSONDecodeError` or a `TypeError` from the dataclass constructor.
 
 ## Testing strategy
 
@@ -152,7 +212,13 @@ silently wrong answers.
 | `data/assembly` | schema, joins, dedupe, blank titles, index alignment |
 | `index/` | ranking order, top-k capping, dimension guards, manifest tampering |
 | `pipeline/` | full build→search→validate→monitor with fakes |
-| gates | added-findable, removed-not-findable, vacuous-pass refusal, determinism |
+| `api/` | the real ASGI app over a real index; status codes and JSON shape |
+| gates | added-findable, removed-not-findable, discrimination, vacuous-pass refusal, determinism |
 
-84 tests, ~3 seconds, no network. The offline backends exist precisely so this
+122 tests, ~4 seconds, no network. The offline backends exist precisely so this
 is true — a slow test stage is one that gets skipped under deadline.
+
+Two of those tests exist because the thing they check was once asserted in prose
+and turned out to be false: the deploy gate's discrimination probe could not
+fail, and the build reported an index file it had never written. Anything this
+document claims about behaviour should have a test named after it.

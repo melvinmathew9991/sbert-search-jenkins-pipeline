@@ -7,12 +7,19 @@ in the gate itself is caught in CI rather than in production.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 from sbert_search.config import Settings
 from sbert_search.embeddings.backends import HashingEmbedder
-from sbert_search.index.vector_index import IndexIntegrityError, Manifest, NumpyIndex
+from sbert_search.index.vector_index import (
+    IndexIntegrityError,
+    Manifest,
+    NumpyIndex,
+    load_index,
+)
 from sbert_search.pipeline.build import build_index
 from sbert_search.pipeline.monitor import detect_drift, monitor
 from sbert_search.pipeline.search import SearchService, load_search_service
@@ -162,6 +169,40 @@ class TestBuild:
             )
         # A half-written build must never replace a working one.
         assert settings.mappings_path.read_text(encoding="utf-8") == original
+
+    def test_a_crash_during_the_move_leaves_a_set_that_is_rejected_not_served(
+        self, settings, source, embedder, normalizer, built, monkeypatch
+    ):
+        """The residual risk after staging: three files cannot be moved as one.
+
+        The move is ordered so the manifest lands last. If the process dies
+        part-way, the old manifest still governs new mappings, and the titles
+        hash disagrees - so the pair is refused at load time rather than served
+        as if the build had finished.
+        """
+        import shutil as shutil_module
+
+        real_move = shutil_module.move
+
+        def move_then_die(src, dst):
+            if Path(str(dst)).name == settings.manifest_path.name:
+                raise OSError("disk full")
+            return real_move(src, dst)
+
+        monkeypatch.setattr("sbert_search.pipeline.build.shutil.move", move_then_die)
+
+        with pytest.raises(OSError, match="disk full"):
+            build_index(
+                settings,
+                source=FakeDataSource(PROJECTS[:3]),
+                embedder=embedder,
+                normalizer=normalizer,
+                index_backend="numpy",
+            )
+
+        titles = pd.read_csv(settings.mappings_path)["title"].astype(str).tolist()
+        with pytest.raises(IndexIntegrityError):
+            load_index(settings.index_path, settings.manifest_path, titles)
 
 
 class TestSearch:
