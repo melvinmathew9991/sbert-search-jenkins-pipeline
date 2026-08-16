@@ -1,5 +1,9 @@
 # syntax=docker/dockerfile:1
 #
+# One image, three roles. The build job, the API and the UI all run the same
+# artifact with a different command, so what CI tested is what serves - there
+# is no second Dockerfile to drift out of step.
+#
 # Fixes over the original image:
 #   * Python 3.10 to match what the Jenkins agent builds with. The original
 #     image was 3.8.2 while the pipeline's conda env was 3.10 - so the tested
@@ -9,7 +13,8 @@
 #     the app depended on a bind mount to work at all.
 #   * The spaCy model is baked into the image rather than downloaded on first
 #     request.
-#   * A HEALTHCHECK, so an image that starts but cannot serve is detectable.
+#   * The health check calls the API's own /health, not a Streamlit internal
+#     endpoint, so it reports on the thing that actually serves queries.
 
 ##############
 # BUILD STAGE #
@@ -28,7 +33,7 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 
 RUN pip install --upgrade pip && \
-    pip install '.[ml,app]' && \
+    pip install '.[ml,api,app]' && \
     python -m spacy download en_core_web_sm
 
 ################
@@ -39,11 +44,17 @@ FROM python:3.10-slim-bookworm AS runtime
 ARG USER_ID=1000
 ARG GROUP_ID=1000
 
+# SEARCH_DATA_DIR / SEARCH_ARTIFACTS_DIR are set explicitly because the package
+# is installed into site-packages rather than run from a checkout. The defaults
+# now fall back to the working directory, so /app is correct either way; these
+# stay for clarity about where the volumes mount.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
     SEARCH_DATA_DIR=/app/data \
-    SEARCH_ARTIFACTS_DIR=/app/artifacts
+    SEARCH_ARTIFACTS_DIR=/app/artifacts \
+    SEARCH_API_HOST=0.0.0.0 \
+    SEARCH_API_PORT=8000
 
 RUN groupadd --gid "$GROUP_ID" app && \
     useradd --uid "$USER_ID" --gid app --create-home --shell /bin/bash app && \
@@ -56,10 +67,11 @@ WORKDIR /app
 COPY --chown=app:app data ./data
 
 USER app
-EXPOSE 8501
+EXPOSE 8000 8501
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')" || exit 1
+# Readiness, not liveness: an instance whose index is missing or inconsistent
+# reports unhealthy instead of accepting traffic it cannot answer.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready').status == 200 else 1)" || exit 1
 
-CMD ["streamlit", "run", "/opt/venv/lib/python3.10/site-packages/sbert_search/app/streamlit_app.py", \
-     "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
+CMD ["sbert-search", "serve"]
